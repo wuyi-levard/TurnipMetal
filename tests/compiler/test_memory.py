@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Memory reached by other types than its own: what clears, moves and pointers make of it."""
 import struct
+import time
 import unittest
 
 import air
@@ -474,6 +475,56 @@ store i32 {n}, ptr %p{n}
 store i32 %v{n}, ptr addrspace(1) %o{n}
 ''' for n in range(8))
         self.assertEqual(1, len({compile(source)[0] for _ in range(8)}))
+
+
+class Addresses(unittest.TestCase):
+    def shader(self, loops, values, sums, out_of_loops=True):
+        """Loops one after the other, of %w turns: each hands every value to the one before it, and the last gets the first and 16. Then sums of
+        the first value, or of %w, that are made multiples of four, with a multiplication after each."""
+        text, before, held = '%w = load i32, ptr addrspace(1) %b\nbr label %loop0\n', '%0', ['%w'] * values
+        for l in range(loops):
+            now = [f'%x{l}.{k}' for k in range(values)]
+            text += f'loop{l}:\n%n{l} = phi i32 [ 0, {before} ], [ %m{l}, %turn{l} ]\n'
+            text += ''.join(f'{x} = phi i32 [ {was}, {before} ], [ {then}, %turn{l} ]\n' for x, was, then in zip(now, held, [*now[1:], f'%y{l}']))
+            text += f'''%c{l} = icmp ult i32 %n{l}, %w
+br i1 %c{l}, label %turn{l}, label %loop{l + 1}
+turn{l}:
+%m{l} = add i32 %n{l}, 1
+%y{l} = add i32 {now[0]}, 16
+br label %loop{l}
+'''
+            before, held = f'%loop{l}', now
+        text, last = text + f'loop{loops}:\n', held[0]
+        for n in range(sums):
+            text += f'''%p{n} = add i32 {held[0] if out_of_loops else '%w'}, {4 * n + 1}
+%q{n} = and i32 %p{n}, -4
+%r{n} = mul i32 {last}, 4
+%s{n} = xor i32 %r{n}, %q{n}
+'''
+            last = f'%s{n}'
+        return text + f'store i32 {last}, ptr addrspace(1) %b\n'
+
+    def test_out_of_loops(self):
+        for turns in (0, 1, 7):
+            with self.subTest(turns=turns):
+                x = [turns] * 5
+                for _ in range(3 * turns):
+                    x = [*x[1:], x[0] + 16]
+                want = x[0]
+                for n in range(6):
+                    want = 4 * want ^ (x[0] + 4 * n + 1 & -4)
+                self.assertEqual([want], run(self.shader(3, 5, 6), [turns]))
+
+    def test_out_of_loops_compile_as_fast_as_others(self):
+        """Mesa's nir_opt_algebraic went through all the loops again for each sum, once it had made a multiplication a shift."""
+        took = []
+        for out_of_loops in (False, True):
+            # Zero in the end: with nothing left for the back end, its time does not hide the difference.
+            body = self.shader(60, 60, 1000, out_of_loops).replace('store i32 %s999', '%zero = and i32 %s999, 0\nstore i32 %zero')
+            start = time.process_time()
+            compile(body)
+            took.append(time.process_time() - start)
+        self.assertLess(took[1], 2 * took[0])
 
 
 class ThreadLocals(unittest.TestCase):
