@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wuyi-levard <1681252+wuyi-levard@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:28:26 -0800
+Subject: [PATCH] nir/range_analysis: Stop at phis whose result is known
+
+The first question about each loop phi went through all phis before it, those
+whose result was in the table as well.  With many values that go from one to
+the other in loops one after the other, the time of a pass grew with the
+square of the phis: nir_opt_uub took 5.6 s for 20 loops that hand on 800
+values, and now takes 0.03 s.
+
+A known result covers all that a phi is made of, so the search takes it for a
+source.  A phi that is still on the stack is gone through as before, as the
+table only has the safe value for it.
+
+88 of 2310 random shaders come out differently, 792 bytes smaller of 24 MB in
+all: within a loop the result depends on what was asked first, as it did
+before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/compiler/nir/nir_range_analysis.c | 36 +++++++++++++++++++++------
+ 1 file changed, 29 insertions(+), 7 deletions(-)
+
+diff --git a/src/compiler/nir/nir_range_analysis.c b/src/compiler/nir/nir_range_analysis.c
+index b8627f3..fae9ea9 100644
+--- a/src/compiler/nir/nir_range_analysis.c
++++ b/src/compiler/nir/nir_range_analysis.c
+@@ -1517,23 +1517,27 @@ get_phi_scalar_key(nir_scalar scalar)
+    return ((scalar.def->index + 1) << shift_amount) | scalar.comp;
+ }
+ 
+-/* recursively gather at most "buf_size" phi/bcsel sources */
++static bool
++is_phi_done(struct analysis_state *state, nir_scalar scalar);
++
++/* recursively gather at most "buf_size" phi/bcsel sources, and phis whose result is known */
+ static unsigned
+-search_phi_bcsel(nir_scalar scalar, nir_scalar *buf, unsigned buf_size, struct set *visited)
++search_phi_bcsel(struct analysis_state *state, nir_scalar scalar, nir_scalar *buf, unsigned buf_size,
++                 struct set *visited)
+ {
+    bool found = true;
+    _mesa_set_search_or_add(visited, (const void *)(uintptr_t)get_phi_scalar_key(scalar), &found);
+    if (found)
+       return 0;
+ 
+-   if (nir_def_instr_type(scalar.def) == nir_instr_type_phi) {
++   if (nir_def_instr_type(scalar.def) == nir_instr_type_phi && !is_phi_done(state, scalar)) {
+       nir_phi_instr *phi = nir_def_as_phi(scalar.def);
+       unsigned num_sources_left = exec_list_length(&phi->srcs);
+       if (buf_size >= num_sources_left) {
+          unsigned total_added = 0;
+          nir_foreach_phi_src(src, phi) {
+             num_sources_left--;
+-            unsigned added = search_phi_bcsel(nir_scalar_resolved(src->src.ssa, scalar.comp),
++            unsigned added = search_phi_bcsel(state, nir_scalar_resolved(src->src.ssa, scalar.comp),
+                                               buf + total_added, buf_size - num_sources_left, visited);
+             assert(added <= buf_size);
+             buf_size -= added;
+@@ -1550,9 +1554,9 @@ search_phi_bcsel(nir_scalar scalar, nir_scalar *buf, unsigned buf_size, struct s
+          nir_scalar src1 = nir_scalar_chase_alu_src(scalar, 1);
+          nir_scalar src2 = nir_scalar_chase_alu_src(scalar, 2);
+ 
+-         unsigned added = search_phi_bcsel(src1, buf, buf_size - 1, visited);
++         unsigned added = search_phi_bcsel(state, src1, buf, buf_size - 1, visited);
+          buf_size -= added;
+-         added += search_phi_bcsel(src2, buf + added, buf_size, visited);
++         added += search_phi_bcsel(state, src2, buf + added, buf_size, visited);
+          return added;
+       }
+    }
+@@ -1640,6 +1644,24 @@ scalar_insert(void *table, uint32_t key, const void *_value)
+    _mesa_hash_table_insert(ht, (void *)(uintptr_t)key, (void *)(uintptr_t)value);
+ }
+ 
++/* Phis on the stack have an entry too, the safe value that resolves cycles. */
++static bool
++is_phi_done(struct analysis_state *state, nir_scalar scalar)
++{
++   struct scalar_query q = { .scalar = scalar };
++   uint64_t result;
++   assert(state->ops->result_size <= sizeof(result));
++
++   if (!state->ops->lookup(state->range_ht, get_scalar_key(&q.head), &result))
++      return false;
++
++   util_dynarray_foreach(&state->query_stack, struct scalar_query, pending) {
++      if (nir_scalar_equal(pending->scalar, scalar))
++         return false;
++   }
++   return true;
++}
++
+ static void
+ get_phi_query(struct analysis_state *state, struct scalar_query q, void *result, const void *src,
+               void (*combine)(const void *, const void *, void *), const void *safe_value)
+@@ -1664,7 +1686,7 @@ get_phi_query(struct analysis_state *state, struct scalar_query q, void *result,
+       struct set visited;
+       _mesa_pointer_set_init(&visited, NULL);
+       nir_scalar defs[64];
+-      unsigned def_count = search_phi_bcsel(q.scalar, defs, 64, &visited);
++      unsigned def_count = search_phi_bcsel(state, q.scalar, defs, 64, &visited);
+       _mesa_set_fini(&visited, NULL);
+ 
+       for (unsigned i = 0; i < def_count; i++)
