@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The compiler for the tests: bitcode and key to the header of a compiled stage and the NIR of its hardware stages, and of the vertex
 // function that a mesh function comes with, each serialized behind its size. The GPU's own code, which nothing here can run, has to come out as well.
+#include <cstdio>
+#include <ctime>
 #include "../../compiler/compiler.h"
 #include "../../compiler/machine_code.h"
 #include "../../nir_commands.h"
@@ -52,7 +54,9 @@ extern "C" __attribute__((visibility("default"))) int64_t translate(const void *
     static std::string problem;
     static auto whole = compiler::Compiler::create(problem);
     const std::span function(static_cast<const uint8_t *>(bitcode), size), more(static_cast<const uint8_t *>(libraries), libraryBytes);
+    const clock_t start = clock();
     auto code = whole->compile(function, *key, more);
+    fprintf(stderr, "TOOK whole %.2f s\n", double(clock() - start) / CLOCKS_PER_SEC);
     if (auto *why = std::get_if<std::string>(&code)) throw compiler::Refusal(*why);
     llvm::LLVMContext context;
     const auto module = compiler::readModule(function, more, context);
@@ -60,7 +64,9 @@ extern "C" __attribute__((visibility("default"))) int64_t translate(const void *
     memcpy(stage, std::get<0>(code).data(), sizeof *stage);
     compiler::Translator translator(entry, *module, *key, generator.options());
     translator.stage.threadgroupBytes = stage->threadgroupBytes;
+    const clock_t again = clock();
     auto result = translator.run();
+    fprintf(stderr, "TOOK translator %.2f s\n", double(clock() - again) / CLOCKS_PER_SEC);
     if (result.vertices) result.stages.push_back(result.vertices);
     for (auto *s : result.stages) {
         nir_shader_gather_info(s, nir_shader_get_entrypoint(s));

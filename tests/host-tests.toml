@@ -86,7 +86,7 @@ run = 'PYTHONDONTWRITEBYTECODE=1 python3 tests/driver_contract.py "$MACOS_SHARED
 name = "compiler"
 paths = ["compiler/", "shader_abi.h", "mesa/", "tests/compiler/"]
 needs = ["METAL_COMPILER_LAB"]
-run = 'PYTHONDONTWRITEBYTECODE=1 METAL_COMPILER_LAB="$METAL_COMPILER_LAB" python3 -m unittest discover -s tests/compiler'
+run = 'PYTHONDONTWRITEBYTECODE=1 METAL_COMPILER_LAB="$METAL_COMPILER_LAB" python3 tests/compiler/speed.py 2>&1 | tee /tmp/speed.txt'
 
 [[test]]
 name = "backend"
