@@ -21,7 +21,7 @@ jobs:
       - name: Install what docs/TESTING.md lists
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential gdb clang llvm-21-dev libdrm-dev meson ninja-build bison flex \
+          sudo apt-get install -y --no-install-recommends build-essential clang llvm-21-dev libdrm-dev meson ninja-build bison flex \
             glslang-tools pkgconf python3-mako python3-packaging python3-yaml zlib1g-dev
       - if: matrix.patches == 'without'
         run: sed -i '/^006[016]-/d' mesa/series

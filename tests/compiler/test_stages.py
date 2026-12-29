@@ -768,24 +768,25 @@ store ptr addrspace(8) %whole, ptr %k1
 
 class Branches(unittest.TestCase):
     def test_without_an_else_compile_as_fast_as_with_one(self):
-        """Mesa's opt_jump went through all instructions again for each empty else that it removed."""
+        """Mesa's opt_jump went through all instructions again for each empty else that it removed. A short if has none, as ir3 predicates it,
+        unless its condition is the same for all threads."""
         took = []
         for sides in (('then', 'else'), ('then',)):
             text = 'br label %if0\n'
-            for n in range(2000):
+            for n in range(4000):
                 text += f'''if{n}:
 %at{n} = getelementptr i32, ptr addrspace(1) %b0, i32 {n}
 %v{n} = load i32, ptr addrspace(1) %at{n}
-%c{n} = icmp slt i32 %v{n}, 0
+%c{n} = icmp ugt i32 %groups, {n}
 br i1 %c{n}, label %then{n}, label %{f'else{n}' if 'else' in sides else f'if{n + 1}'}
 '''
                 for side in sides:
                     text, value = text + f'{side}{n}:\n', f'%v{n}'
-                    for k in range(9):
-                        text += f'%{side}{n}.m{k} = mul i32 {value}, {2 * k + len(side) + 3}\n%{side}{n}.x{k} = xor i32 %{side}{n}.m{k}, %i\n'
+                    for k in range(4):
+                        text += f'%{side}{n}.m{k} = mul i32 {value}, {2 * k + 7}\n%{side}{n}.x{k} = xor i32 %{side}{n}.m{k}, %i\n'
                         value = f'%{side}{n}.x{k}'
                     text += f'store i32 {value}, ptr addrspace(1) %at{n}\nbr label %if{n + 1}\n'
-            bitcode = air.assemble(air.kernel(text + 'if2000:\n%r0 = add i32 0, 0', [], ['i32']))
+            bitcode = air.assemble(air.kernel(text + 'if4000:\n%r0 = add i32 0, 0', [], ['i32'], extra=[('i32 %groups', '!"air.threadgroups_per_grid"')]))
             start = time.process_time()
             lab.compile(bitcode, lab.COMPUTE)
             took.append(time.process_time() - start)
