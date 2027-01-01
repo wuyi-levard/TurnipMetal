@@ -67,7 +67,7 @@ apple3 = [
 apple4 = [
   { name = "Cube map texture arrays", status = "tested", cases = ["texture.dimensions-read", "texture.dimensions-write"] },
   { name = "Read/write textures in functions", status = "tested", cases = ["texture.read-write-access", "blend.raster-order"] },
-  { name = "Imageblocks", status = "partial", cases = ["tile.imageblock", "tile.explicit-imageblock", "tile.samples-and-layers", "compute.imageblocks", "tile.aliased-imageblock"], en = "An explicit imageblock returned together with depth or stencil, and a tile function that uses a color attachment which its explicit imageblock aliases.", zh = "和深度或模板一起返回的显式 imageblock；瓦片函数同时使用显式 imageblock 和它所覆盖的颜色附件。", open = 67 },
+  { name = "Imageblocks", status = "partial", cases = ["tile.imageblock", "tile.explicit-imageblock", "tile.samples-and-layers", "compute.imageblocks", "tile.aliased-imageblock", "compute.imageblock-slices"], en = "An explicit imageblock returned together with depth or stencil, and a tile function that uses a color attachment which its explicit imageblock aliases.", zh = "和深度或模板一起返回的显式 imageblock；瓦片函数同时使用显式 imageblock 和它所覆盖的颜色附件。", open = 67 },
   { name = "Tile shaders", status = "tested", cases = ["tile.threadgroup-memory", "tile.reduction", "tile.same-pipeline", "tile.parallel-encoders", "tile.draws-in-a-corner", "tile.metal-4", "texture.formats-tile-function", "tile.fragment-resources", "tile.fragment-barrier", "tile.fragment-state-isolation", "tile.fragment-layers-and-msaa", "tile.fragment-imageblock-and-metal4"] },
   { name = "Imageblock sample coverage control", status = "tested", cases = ["tile.samples-and-layers", "tile.packed-formats"] },
   { name = "Post-depth coverage", status = "tested", cases = ["msaa.coverage-behind-the-tests"] },

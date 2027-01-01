@@ -101,7 +101,7 @@ Apple 的 [Metal 功能表](https://developer.apple.com/metal/Metal-Feature-Set-
 
 | 功能 | 状态 | 缺什么 | 正在做 | 用例 |
 | --- | :---: | --- | --- | --- |
-| Imageblocks | 🟡 | 和深度或模板一起返回的显式 imageblock；瓦片函数同时使用显式 imageblock 和它所覆盖的颜色附件。 | [#67](https://github.com/yzddmr6/TurnipMetal/issues/67) | `tile.imageblock`、`tile.explicit-imageblock`、`tile.samples-and-layers`、`compute.imageblocks`、`tile.aliased-imageblock` |
+| Imageblocks | 🟡 | 和深度或模板一起返回的显式 imageblock；瓦片函数同时使用显式 imageblock 和它所覆盖的颜色附件。 | [#67](https://github.com/yzddmr6/TurnipMetal/issues/67) | `tile.imageblock`、`tile.explicit-imageblock`、`tile.samples-and-layers`、`compute.imageblocks`、`tile.aliased-imageblock`、`compute.imageblock-slices` |
 | Cube map texture arrays | ✅ | | | `texture.dimensions-read`、`texture.dimensions-write` |
 | Read/write textures in functions | ✅ | | | `texture.read-write-access`、`blend.raster-order` |
 | Tile shaders | ✅ | | | `tile.threadgroup-memory`、`tile.reduction`、`tile.same-pipeline`、`tile.parallel-encoders`、`tile.draws-in-a-corner`、`tile.metal-4`、`texture.formats-tile-function`、`tile.fragment-resources`、`tile.fragment-barrier`、`tile.fragment-state-isolation`、`tile.fragment-layers-and-msaa`、`tile.fragment-imageblock-and-metal4` |

@@ -101,7 +101,7 @@ The family is the first Apple GPU that has the feature. These are the features o
 
 | Feature | State | What is missing | Open | Cases |
 | --- | :---: | --- | --- | --- |
-| Imageblocks | 🟡 | An explicit imageblock returned together with depth or stencil, and a tile function that uses a color attachment which its explicit imageblock aliases. | [#67](https://github.com/yzddmr6/TurnipMetal/issues/67) | `tile.imageblock`, `tile.explicit-imageblock`, `tile.samples-and-layers`, `compute.imageblocks`, `tile.aliased-imageblock` |
+| Imageblocks | 🟡 | An explicit imageblock returned together with depth or stencil, and a tile function that uses a color attachment which its explicit imageblock aliases. | [#67](https://github.com/yzddmr6/TurnipMetal/issues/67) | `tile.imageblock`, `tile.explicit-imageblock`, `tile.samples-and-layers`, `compute.imageblocks`, `tile.aliased-imageblock`, `compute.imageblock-slices` |
 | Cube map texture arrays | ✅ | | | `texture.dimensions-read`, `texture.dimensions-write` |
 | Read/write textures in functions | ✅ | | | `texture.read-write-access`, `blend.raster-order` |
 | Tile shaders | ✅ | | | `tile.threadgroup-memory`, `tile.reduction`, `tile.same-pipeline`, `tile.parallel-encoders`, `tile.draws-in-a-corner`, `tile.metal-4`, `texture.formats-tile-function`, `tile.fragment-resources`, `tile.fragment-barrier`, `tile.fragment-state-isolation`, `tile.fragment-layers-and-msaa`, `tile.fragment-imageblock-and-metal4` |
