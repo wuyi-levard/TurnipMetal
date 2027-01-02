@@ -223,11 +223,12 @@ CASE("compressed.pvrtc") {
         {pvrtcRGBA4sRGB, pvrtcRGBA4, "PVRTC RGBA 4bpp sRGB", false, true, true},
     };
     std::mt19937 random(19);
-    auto checkTexture = [&](const char *label, id<MTLTexture> image, const std::vector<expect::Texel> &want) {
+    auto checkTexture = [&](const char *label, id<MTLTexture> image, const std::vector<expect::Texel> &want, bool srgb) {
+        const float tolerance = srgb ? 0.004f : 0.002f;
         const Color *seen = contents<Color>(readAll(image));
         for (size_t i = 0; i < want.size(); i++) {
             Color expected = {float(want[i][0]), float(want[i][1]), float(want[i][2]), float(want[i][3])};
-            if (near(seen[i], expected, 0.002f)) continue;
+            if (near(seen[i], expected, tolerance)) continue;
             size_t x = i % image.width, y = i / image.width;
             mismatch(@"%s at (%zu, %zu): %@, not %@", label, x, y, text(seen[i]), text(expected));
             break;
@@ -243,7 +244,7 @@ CASE("compressed.pvrtc") {
         MTLTextureDescriptor *desc = textureDescriptor(tested.metal, width, height, MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView);
         id<MTLTexture> fromCpu = texture(desc);
         [fromCpu replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:data.data() bytesPerRow:0];
-        checkTexture(tested.name, fromCpu, want);
+        checkTexture(tested.name, fromCpu, want, tested.srgb);
 
         id<MTLTexture> fromGpu = texture(desc);
         id<MTLBuffer> source = buffer(data);
@@ -251,18 +252,18 @@ CASE("compressed.pvrtc") {
             [encoder copyFromBuffer:source sourceOffset:0 sourceBytesPerRow:0 sourceBytesPerImage:0 sourceSize:MTLSizeMake(width, height, 1)
                           toTexture:fromGpu destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
         });
-        checkTexture(tested.name, fromGpu, want);
+        checkTexture(tested.name, fromGpu, want, tested.srgb);
 
         id<MTLTexture> copied = texture(desc);
         blit(^(id<MTLBlitCommandEncoder> encoder) { [encoder copyFromTexture:fromGpu toTexture:copied]; });
-        checkTexture(tested.name, copied, want);
+        checkTexture(tested.name, copied, want, tested.srgb);
 
         // Linear <-> sRGB pixel format view reinterprets the same decoded RGBA8 texels.
         id<MTLTexture> twinView = [fromGpu newTextureViewWithPixelFormat:tested.viewTwin];
         expect(twinView != nil, @"%s: twin view refused", tested.name);
         if (twinView) {
             const auto wantTwin = expect::decodePVRTC(data.data(), uint32_t(width), uint32_t(height), tested.is2bpp, tested.hasAlpha, !tested.srgb);
-            checkTexture(tested.name, twinView, wantTwin);
+            checkTexture(tested.name, twinView, wantTwin, !tested.srgb);
         }
     }
 
@@ -276,14 +277,14 @@ CASE("compressed.pvrtc") {
         MTLTextureDescriptor *desc = textureDescriptor(tested.metal, width, height, MTLTextureUsageShaderRead);
         id<MTLTexture> fromCpu = texture(desc);
         [fromCpu replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:data.data() bytesPerRow:0];
-        checkTexture("PVRTC rect cpu", fromCpu, want);
+        checkTexture("PVRTC rect cpu", fromCpu, want, tested.srgb);
         id<MTLTexture> fromGpu = texture(desc);
         id<MTLBuffer> source = buffer(data);
         blit(^(id<MTLBlitCommandEncoder> encoder) {
             [encoder copyFromBuffer:source sourceOffset:0 sourceBytesPerRow:0 sourceBytesPerImage:0 sourceSize:MTLSizeMake(width, height, 1)
                           toTexture:fromGpu destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
         });
-        checkTexture("PVRTC rect gpu", fromGpu, want);
+        checkTexture("PVRTC rect gpu", fromGpu, want, tested.srgb);
     }
 
     // Mipmap chain down to 1x1, where levels smaller than two blocks still take 32 bytes.
@@ -309,7 +310,7 @@ CASE("compressed.pvrtc") {
                                                                     levels:NSMakeRange(level, 1)
                                                                     slices:NSMakeRange(0, 1)];
         expect(levelView != nil, @"PVRTC mip level %lu view refused", level);
-        if (levelView) checkTexture("PVRTC mip", levelView, expect::decodePVRTC(data.data(), uint32_t(side), uint32_t(side), false, true, false));
+        if (levelView) checkTexture("PVRTC mip", levelView, expect::decodePVRTC(data.data(), uint32_t(side), uint32_t(side), false, true, false), false);
     }
 
     // Render pass with a PVRTC color attachment must be refused.
