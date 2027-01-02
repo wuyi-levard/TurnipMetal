@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wuyi-levard <wuyi-levard@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 00:15:20 +0800
+Subject: [PATCH] ir3: Include wave-pair physical edges for feature_usage_sched
+
+On dual-wave targets (has_dual_wave_dispatch, e.g. Adreno 830), two
+co-issued waves share a single program counter and diverge at wave-uniform
+branches.  ir3_calc_reconvergence() omits physical edges during its
+wave_pair_divergence pass because uGPR allocation is per-wave, leaving
+only thread-divergence physical edges.  In addition, opt_jump() clears
+physical_predecessors/physical_successors unconditionally even when it
+returns false.
+
+After opt_jump() and prede_sched(), feature_usage_sched() walks
+block->physical_predecessors to place (eq), (eolm), and (eogm).  Without
+wave-pair physical edges, a full wave taking the "if" side of a uniform
+branch can emit (eq) before jumping over the "else" side where its
+co-issued partial partner wave is parked and still needs helper lanes
+(e.g. for brcst.active or shfl.xor after an implicit-derivative sample).
+
+Add ir3_calc_reconvergence_ex(so, wave_pair_physical_edges) and call it
+unconditionally with wave_pair_physical_edges=true after opt_jump() and
+prede_sched() in ir3_legalize().  Because mark_xvergence_points() checks
+reconvergence_point || wave_reconvergence_point, the wave-pair pass alone
+suffices on dual-wave compute/fragment shaders once RA is complete.
+---
+ src/freedreno/ir3/ir3.h               |  2 ++
+ src/freedreno/ir3/ir3_legalize.c      | 11 +++++---
+ src/freedreno/ir3/ir3_reconvergence.c | 39 ++++++++++++++++++++-------
+ 3 files changed, 38 insertions(+), 14 deletions(-)
+
+diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
+index 2d4223e..0eaffdc 100644
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -2296,6 +2296,8 @@ bool ir3_remove_unreachable(struct ir3 *ir);
+ 
+ /* calculate reconvergence information: */
+ void ir3_calc_reconvergence(struct ir3_shader_variant *so);
++void ir3_calc_reconvergence_ex(struct ir3_shader_variant *so,
++                               bool wave_pair_physical_edges);
+ 
+ /* lower invalid shared phis after calculating reconvergence information: */
+ bool ir3_lower_shared_phis(struct ir3 *ir);
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+index f43e687..1345770 100644
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -2674,14 +2674,17 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+       progress |= apply_fine_deriv_macro(ctx, block);
+    }
+ 
+-   bool cfg_changed = false;
+    while (opt_jump(ir))
+-      cfg_changed = true;
++      ;
+ 
+    prede_sched(ir);
+ 
+-   if (cfg_changed)
+-      ir3_calc_reconvergence(so);
++   /* opt_jump() clears physical edges even when it returns false, and
++    * feature_usage_sched() below needs wave-pair physical edges on
++    * dual-wave targets so (eq)/(eolm)/(eogm) do not fire before a
++    * co-issued partner wave runs the opposite side of a uniform branch.
++    */
++   ir3_calc_reconvergence_ex(so, true);
+ 
+    if (so->type == MESA_SHADER_FRAGMENT)
+       kill_sched(ir, so);
+diff --git a/src/freedreno/ir3/ir3_reconvergence.c b/src/freedreno/ir3/ir3_reconvergence.c
+index b0d2434..85f9646 100644
+--- a/src/freedreno/ir3/ir3_reconvergence.c
++++ b/src/freedreno/ir3/ir3_reconvergence.c
+@@ -86,14 +86,17 @@ struct block_data {
+ 
+ /**
+  * Calculate reconvergence in one of two ways.  In wave_pair_divergence==true,
+- * consider points that co-issued waves could reconverge.  In this pass, do
+- * not setup physical edges for uGPR allocation, as uGPR resources are per
+- * wave.
++ * consider points that co-issued waves could reconverge.  When
++ * add_physical_edges is false, do not setup physical edges (e.g. for uGPR
++ * allocation, where uGPR resources are per wave).  When add_physical_edges
++ * is true, record the physical edges needed by post-RA passes such as
++ * feature_usage_sched().
+  *
+  * If wave_pair_divergence=false, calculate normal thread divergence instead.
+  */
+ static void
+-calc_reconvergence(struct ir3_shader_variant *so, bool wave_pair_divergence)
++calc_reconvergence(struct ir3_shader_variant *so, bool wave_pair_divergence,
++                   bool add_physical_edges)
+ {
+    void *mem_ctx = ralloc_context(NULL);
+ 
+@@ -133,7 +136,7 @@ calc_reconvergence(struct ir3_shader_variant *so, bool wave_pair_divergence)
+       blocks[block->index].first_processed_divergent_pred = UINT_MAX;
+       for (unsigned i = 0; i < ARRAY_SIZE(block->successors); i++) {
+          if (block->successors[i]) {
+-            if (!wave_pair_divergence)
++            if (add_physical_edges)
+                ir3_block_link_physical(block, block->successors[i]);
+ 
+             if (block->successors[i]->index > block->index + 1) {
+@@ -163,7 +166,7 @@ calc_reconvergence(struct ir3_shader_variant *so, bool wave_pair_divergence)
+ 
+                uinterval_tree_insert(&backward_edges, &edges[edge++].node);
+             }
+-         } else if (!wave_pair_divergence) {
++         } else if (add_physical_edges) {
+             struct ir3_instruction *terminator =
+                ir3_block_get_terminator(block);
+ 
+@@ -328,7 +331,8 @@ calc_reconvergence(struct ir3_shader_variant *so, bool wave_pair_divergence)
+             u_worklist_push_tail(&worklist, edge->end_block, index);
+          }
+ 
+-         if ((!prev || prev->start_block != edge->start_block) && !wave_pair_divergence) {
++         if ((!prev || prev->start_block != edge->start_block) &&
++             add_physical_edges) {
+             /* We should only process this edge + block combination once, and
+              * we use the fact that edges are sorted by start point to avoid
+              * adding redundant physical edges in case multiple edges have the
+@@ -401,14 +405,15 @@ out:
+ }
+ 
+ void
+-ir3_calc_reconvergence(struct ir3_shader_variant *so)
++ir3_calc_reconvergence_ex(struct ir3_shader_variant *so,
++                          bool wave_pair_physical_edges)
+ {
+    so->branchstack = 0;
+ 
+    if (so->compiler->info->props.has_dual_wave_dispatch &&
+        (ir3_shader_compute(so) ||
+         so->type == MESA_SHADER_FRAGMENT)) {
+-      calc_reconvergence(so, true);
++      calc_reconvergence(so, true, wave_pair_physical_edges);
+ 
+       /* The calculated convergence points are wave convergence
+        * points, move the flags over now before the second
+@@ -417,7 +422,21 @@ ir3_calc_reconvergence(struct ir3_shader_variant *so)
+       foreach_block (block, &so->ir->block_list) {
+          block->wave_reconvergence_point = block->reconvergence_point;
+       }
++
++      /* After opt_jump(), physical edges must include wave-pair divergence
++       * for feature_usage_sched() (eq/eolm/eogm).  mark_xvergence_points()
++       * checks reconvergence_point || wave_reconvergence_point, so a second
++       * pass is unnecessary.
++       */
++      if (wave_pair_physical_edges)
++         return;
+    }
+ 
+-   calc_reconvergence(so, false);
++   calc_reconvergence(so, false, true);
++}
++
++void
++ir3_calc_reconvergence(struct ir3_shader_variant *so)
++{
++   ir3_calc_reconvergence_ex(so, false);
+ }

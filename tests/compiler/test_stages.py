@@ -4,6 +4,7 @@ import itertools
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -1661,6 +1662,44 @@ ret float %r }}"""
             self.run_with('%Pair = type { i32, i64 }\n@pair = addrspace(2) constant %Pair { i32 10, i64 32 }', main=main)
         with self.assertRaisesRegex(lab.Refused, 'pair'):
             self.run_with('%Pair = type { i32, i32 }\n@pair = addrspace(1) constant %Pair { i32 10, i32 32 }', main=main)
+
+
+class WavePairFeatureUsage(unittest.TestCase):
+    """On dual-wave targets, feature_usage_sched() keeps (eq) and (eogm) past both arms of a wave-uniform branch."""
+
+    def test_uniform_branch_defers_eq_and_eogm_past_both_arms(self):
+        pos = ('<4 x float> %pos', '!"air.position", !"air.center", !"air.no_perspective"')
+        tex = ('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"')
+        sam = ('ptr addrspace(2) %s', '!"air.sampler", !"air.location_index", i32 0, i32 1')
+        buf = ('ptr addrspace(2) %u', '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read"')
+        decls = (
+            'declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)\n'
+            'declare float @air.simd_shuffle_xor.f32(float, i16)\n'
+        )
+        source = fragment("""entry:
+%uv = shufflevector <4 x float> %pos, <4 x float> undef, <2 x i32> <i32 0, i32 1>
+%r = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> %uv, i1 false, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+%c = extractvalue { <4 x float>, i8 } %r, 0
+%a = extractelement <4 x float> %c, i32 0
+%flag = load i32, ptr addrspace(2) %u
+%cond = icmp ne i32 %flag, 0
+br i1 %cond, label %then, label %else
+then:
+%v0 = call float @air.simd_shuffle_xor.f32(float %a, i16 1)
+br label %merge
+else:
+%v1 = call float @air.simd_shuffle_xor.f32(float %a, i16 2)
+br label %merge
+merge:
+%v = phi float [ %v0, %then ], [ %v1, %else ]
+%out = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %v, i32 0
+ret <4 x float> %out""", [pos, tex, sam, buf], declarations=decls)
+        code = machine_code(source, 'FRAGMENT').split('Native code')[1]
+        self.assertEqual(2, len(re.findall(r'\bshfl\.xor\b', code)))
+        self.assertIn('(eq)', code)
+        self.assertIn('(eogm)', code)
+        self.assertLess(code.rfind('shfl.xor'), code.find('(eq)'))
+        self.assertLess(code.rfind('shfl.xor'), code.find('(eogm)'))
 
 
 if __name__ == '__main__':
