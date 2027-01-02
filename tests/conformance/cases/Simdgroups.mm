@@ -371,6 +371,32 @@ fragment float4 f(float4 at [[position]], texture2d<float> t [[texture(0)]]) {
     expectPixels(image, @"shuffle and broadcast after sample", ^Color(int x, int y) {
         return x + y < 63 ? Color{1, 1, 1, 1} : Color{0, 0, 0, 0};
     });
+
+    // Full interior waves and partial diagonal waves co-issue on dual-wave GPUs; (eq) must wait until
+    // both sides of the full-cluster branch have finished reading helper lanes.
+    id<MTLTexture> strip = target(128, 128);
+    id<MTLRenderPipelineState> reducedAfterSample = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) {
+    return float4(id & 1 ? 1.0f : -1.0f, id & 2 ? 1.0f : -1.0f, 0, 1);
+}
+fragment float4 f(float4 at [[position]], uint lane [[thread_index_in_simdgroup]], texture2d<float> t [[texture(0)]]) {
+    constexpr sampler s(filter::linear);
+    float v = t.sample(s, at.xy / 128.0f).x;
+    uint mask = uint(simd_vote::vote_t(simd_active_threads_mask()));
+    float active = float(popcount(mask));
+    uint qmask = (mask >> (lane & ~3u)) & 0xfu;
+    bool ok0 = simd_sum(v) == active && simd_sum(v * 2.0f) == active * 2.0f;
+    bool ok1 = simd_or(1u << lane) == mask && reverse_bits(simd_or(1u << (31u - lane))) == mask;
+    bool ok2 = quad_sum(v) == float(popcount(qmask));
+    return float4(ok0, ok1, ok2, v);
+}
+)metal");
+    render(passTo(strip, MTLClearColorMake(0, 0, 0, 0)), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:reducedAfterSample];
+        [encoder setFragmentTexture:ones atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    });
+    expectPixels(strip, @"reductions after sample on triangle strip", ^Color(int, int) { return {1, 1, 1, 1}; });
 }
 
 namespace {
