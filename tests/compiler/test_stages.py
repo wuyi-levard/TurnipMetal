@@ -2000,5 +2000,145 @@ ret <4 x float> %out""", [pos, tex, sam, buf], declarations=decls)
         self.assertLess(code.rfind('shfl.xor'), code.find('(eogm)'))
 
 
+class SubgroupReductions(unittest.TestCase):
+    """Full-cluster subgroup reductions take a branchless shfl.xor butterfly while partial waves keep the brcst.active fallback."""
+
+    def native(self, source, stage='COMPUTE'):
+        return machine_code(source, stage).split('Native code')[1]
+
+    def test_helpers_stay_alive_for_shfl_and_movs_after_sample(self):
+        """Implicit derivatives in a fragment function must not insert (eq) ahead of shfl, movs, or the fallback brcst.active."""
+        pos = ('<4 x float> %pos', '!"air.position", !"air.center", !"air.no_perspective"')
+        tex = ('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"')
+        sam = ('ptr addrspace(2) %s', '!"air.sampler", !"air.location_index", i32 0, i32 1')
+        sample_decl = 'declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)\n'
+        cases = [
+            ('shfl_xor', '%v = call float @air.simd_shuffle_xor.f32(float %a, i16 1)', 'declare float @air.simd_shuffle_xor.f32(float, i16)\n', 'shfl.xor'),
+            ('movs', '%v = call float @air.simd_broadcast.f32(float %a, i16 2)', 'declare float @air.simd_broadcast.f32(float, i16)\n', 'movs.'),
+            ('simd_sum', '%v = call float @air.simd_sum.f32(float %a)', 'declare float @air.simd_sum.f32(float)\n', 'shfl.xor'),
+        ]
+        for name, op, decl, mnemonic in cases:
+            source = fragment(f"""entry:
+%uv = shufflevector <4 x float> %pos, <4 x float> undef, <2 x i32> <i32 0, i32 1>
+%r = call {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> %uv, i1 false, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+%c = extractvalue {{ <4 x float>, i8 }} %r, 0
+%a = extractelement <4 x float> %c, i32 0
+{op}
+%out = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %v, i32 0
+ret <4 x float> %out""", [pos, tex, sam], declarations=sample_decl + decl)
+            with self.subTest(name):
+                code = self.native(source, 'FRAGMENT')
+                self.assertIn(mnemonic, code)
+                eq = code.find('(eq)')
+                if eq != -1:
+                    self.assertLess(code.rfind(mnemonic), eq)
+                if name == 'simd_sum':
+                    self.assertIn('brcst.active', code)
+                    self.assertNotEqual(-1, eq)
+                    self.assertLess(code.rfind('brcst.active'), eq)
+
+    def test_contiguous_reductions_share_one_full_cluster_check(self):
+        code = self.native(air.kernel("""%x1 = fadd float %x0, 1.0
+%s0 = call float @air.simd_sum.f32(float %x0)
+%s1 = call float @air.simd_sum.f32(float %x1)
+%h = fptrunc float %s1 to half
+%q = call half @air.quad_sum.f16(half %h)
+%qf = fpext half %q to float
+%r0 = fadd float %s0, %qf""", ['float'], ['float'],
+                                      'declare float @air.simd_sum.f32(float)\ndeclare half @air.quad_sum.f16(half)'))
+        self.assertEqual(1, len(re.findall(r'\bmovmsk\b', code)))
+        fast = code[:code.index('brcst.active')]
+        self.assertEqual(12, len(re.findall(r'\bshfl\.xor\b', fast)))
+        self.assertEqual(1, len(re.findall(r'\bbr\b', fast)))
+        self.assertEqual(3, len(re.findall(r'\bgetlast\b', code)))
+
+    def test_workgroup_barrier_splits_reduction_spans(self):
+        """A workgroup barrier cannot sit inside a wave-uniform branch because waves of a workgroup may take different sides."""
+        code = self.native(air.kernel("""%a = call float @air.simd_sum.f32(float %x0)
+call void @air.wg.barrier(i32 1, i32 2)
+%b = call float @air.simd_sum.f32(float %a)
+%r0 = fadd float %a, %b""", ['float'], ['float'],
+                                      'declare float @air.simd_sum.f32(float)\ndeclare void @air.wg.barrier(i32, i32)'))
+        self.assertEqual(2, len(re.findall(r'\bmovmsk\b', code)))
+        self.assertEqual(1, len(re.findall(r'\bbar\b', code)))
+
+    def test_fragment_demote_splits_reduction_spans(self):
+        """Discard changes the active lanes mid-block, so reductions behind it check the mask again."""
+        pos = ('<4 x float> %pos', '!"air.position", !"air.center", !"air.no_perspective"')
+        source = fragment("""entry:
+%x = extractelement <4 x float> %pos, i32 0
+%a = call float @air.simd_sum.f32(float %x)
+%k = fcmp olt float %x, 2.0
+br i1 %k, label %kill, label %cont
+kill:
+call void @air.discard_fragment()
+br label %cont
+cont:
+%b = call float @air.simd_sum.f32(float %a)
+%c = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %b, i32 0
+ret <4 x float> %c""", [pos], declarations='declare float @air.simd_sum.f32(float)\ndeclare void @air.discard_fragment()\n')
+        code = self.native(source, 'FRAGMENT')
+        self.assertEqual(2, len(re.findall(r'\bmovmsk\b', code)))
+        self.assertEqual(10, len(re.findall(r'\bshfl\.xor\b', code)))
+
+    def test_bindless_handle_and_64bit_address_live_across_reductions(self):
+        """Bindless handles split spans so they never become phis; 64-bit addresses computed in a span are lowered to 32-bit phis."""
+        # 1. Texture read inside a span and reused after it (CSE merges the bindless_resource_ir3).
+        tex_src = air.kernel("""%a = call float @air.simd_sum.f32(float %x0)
+%t0 = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> zeroinitializer, i32 0, i32 1)
+%c0 = extractvalue { <4 x float>, i8 } %t0, 0
+%v0 = extractelement <4 x float> %c0, i32 0
+%b = call float @air.simd_sum.f32(float %v0)
+%t1 = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> <i32 1, i32 0>, i32 0, i32 1)
+%c1 = extractvalue { <4 x float>, i8 } %t1, 0
+%v1 = extractelement <4 x float> %c1, i32 0
+%s = fadd float %a, %b
+%r0 = fadd float %s, %v1""", ['float'], ['float'],
+                             'declare float @air.simd_sum.f32(float)\ndeclare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
+                             extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.read"')])
+        tex_code = self.native(tex_src)
+        self.assertIn('shfl.xor', tex_code)
+
+        # 2. Signed-indexed 64-bit pointer computed between two reductions and stored after the span.
+        ptr_src = air.kernel("""%a = call float @air.simd_sum.f32(float %x0)
+%idx = sext i32 %x1 to i64
+%p = getelementptr float, ptr addrspace(1) %buf, i64 %idx
+%v = load float, ptr addrspace(1) %p
+%b = call float @air.simd_sum.f32(float %v)
+%sum = fadd float %a, %b
+store float %sum, ptr addrspace(1) %p
+%r0 = fadd float %sum, 0.0""", ['float', 'i32'], ['float'],
+                             'declare float @air.simd_sum.f32(float)',
+                             extra=[('ptr addrspace(1) %buf', '!"air.buffer", !"air.location_index", i32 4, i32 1, !"air.read_write"')])
+        full = machine_code(ptr_src)
+        nir = full.split('Native code')[0]
+        self.assertNotRegex(nir, r'\b64\s+%\d+\s*=\s*phi\b')
+        self.assertIn('shfl.xor', full.split('Native code')[1])
+
+    def test_paired_16bit_reductions_share_u32_shfl(self):
+        """Independent 16-bit reductions pack two values into one shfl.xor.u32 per stride, while dependent reductions stay unpaired."""
+        # Two independent pairs: (s0 sum, s1 min) with intervening pure ALU before s1, plus (s2 sum, s3 max), then a dependent reduction s4(s0 + s1).
+        src = air.kernel("""%h0 = fptrunc float %x0 to half
+%s0 = call half @air.simd_sum.f16(half %h0)
+%h1 = fadd half %h0, 0xH3C00
+%s1 = call half @air.simd_min.f16(half %h1)
+%h2 = fmul half %h0, 0xH4000
+%s2 = call half @air.simd_sum.f16(half %h2)
+%h3 = fsub half %h2, 0xH3C00
+%s3 = call half @air.simd_max.f16(half %h3)
+%dep = fadd half %s0, %s1
+%s4 = call half @air.simd_sum.f16(half %dep)
+%a = fadd half %s2, %s3
+%b = fadd half %a, %s4
+%r0 = fpext half %b to float""", ['float'], ['float'],
+                         'declare half @air.simd_sum.f16(half)\ndeclare half @air.simd_min.f16(half)\ndeclare half @air.simd_max.f16(half)')
+        code = self.native(src)
+        self.assertEqual(1, len(re.findall(r'\bmovmsk\b', code)))
+        fast = code[:code.index('brcst.active')]
+        # Two paired 32-lane reductions = 10 shfl.xor.u32; one unpaired dependent reduction = 5 shfl.xor.u16.
+        self.assertEqual(10, len(re.findall(r'\bshfl\.xor\.u32\b', fast)))
+        self.assertEqual(5, len(re.findall(r'\bshfl\.xor\.u16\b', fast)))
+
+
 if __name__ == '__main__':
     unittest.main()

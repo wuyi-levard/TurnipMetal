@@ -68,3 +68,4 @@
 0070-ir3-merge_regs-Do-not-go-through-a-whole-set-for-eac.patch
 0071-ir3-Keep-helper-invocations-alive-for-shfl-and-movs.patch
 0072-ir3-Include-wave-pair-physical-edges-for-feature_usa.patch
+0073-ir3-Use-shfl.xor-butterfly-for-full-cluster-subgroup.patch
