@@ -1215,4 +1215,118 @@ kernel void run(texture2d<float> image [[texture(0)]], constant uint &edge [[buf
            @"sparse values (%g, %g), not (7.5, 0)", contents<float>(sparseVal)[0], contents<float>(sparseVal)[1]);
     expect(contents<uint32_t>(sparseRes)[0] == 1 && contents<uint32_t>(sparseRes)[1] == 0,
            @"sparse residency (%u, %u), not (1, 0)", contents<uint32_t>(sparseRes)[0], contents<uint32_t>(sparseRes)[1]);
+
+    // Cover the remaining seven shapes: 1d, 1d_array, cube, cube_array, depth_2d_array, depth_cube, and depth_cube_array.
+    MTLTextureDescriptor *d1 = textureDescriptor(MTLPixelFormatR32Float, width, 1, MTLTextureUsageShaderRead);
+    d1.textureType = MTLTextureType1D;
+    id<MTLTexture> tex1d = texture(d1);
+    std::vector<float> data1d(width);
+    for (NSUInteger x = 0; x < width; x++) data1d[x] = float(10 + x);
+    fill(tex1d, data1d.data(), 4);
+
+    MTLTextureDescriptor *d1a = textureDescriptor(MTLPixelFormatR32Float, width, 1, MTLTextureUsageShaderRead);
+    d1a.textureType = MTLTextureType1DArray;
+    d1a.arrayLength = 2;
+    id<MTLTexture> tex1da = texture(d1a);
+    for (NSUInteger slice = 0; slice < 2; slice++) {
+        std::vector<float> row(width);
+        for (NSUInteger x = 0; x < width; x++) row[x] = float(100 * (slice + 1) + x);
+        fill(tex1da, row.data(), 4, 0, slice);
+    }
+
+    const NSUInteger side = 4;
+    MTLTextureDescriptor *dc = textureDescriptor(MTLPixelFormatR32Float, side, side, MTLTextureUsageShaderRead);
+    dc.textureType = MTLTextureTypeCube;
+    id<MTLTexture> texCube = texture(dc);
+    for (NSUInteger face = 0; face < 6; face++) {
+        std::vector<float> fdata(side * side);
+        for (NSUInteger y = 0; y < side; y++)
+            for (NSUInteger x = 0; x < side; x++) fdata[y * side + x] = float(300 + face * 20 + y * side + x);
+        fill(texCube, fdata.data(), 4, 0, face);
+    }
+
+    MTLTextureDescriptor *dca = textureDescriptor(MTLPixelFormatR32Float, side, side, MTLTextureUsageShaderRead);
+    dca.textureType = MTLTextureTypeCubeArray;
+    dca.arrayLength = 2;
+    id<MTLTexture> texCubeArr = texture(dca);
+    for (NSUInteger slice = 0; slice < 12; slice++) {
+        std::vector<float> fdata(side * side);
+        for (NSUInteger y = 0; y < side; y++)
+            for (NSUInteger x = 0; x < side; x++) fdata[y * side + x] = float(500 + slice * 20 + y * side + x);
+        fill(texCubeArr, fdata.data(), 4, 0, slice);
+    }
+
+    MTLTextureDescriptor *dd2a = textureDescriptor(MTLPixelFormatDepth32Float, side, side, MTLTextureUsageShaderRead);
+    dd2a.textureType = MTLTextureType2DArray;
+    dd2a.arrayLength = 2;
+    id<MTLTexture> depth2dArr = texture(dd2a);
+    for (NSUInteger slice = 0; slice < 2; slice++) {
+        std::vector<float> ddata(side * side);
+        for (NSUInteger i = 0; i < side * side; i++) ddata[i] = float(slice * 32 + i + 1) / 100.0f;
+        fill(depth2dArr, ddata.data(), 4, 0, slice);
+    }
+
+    MTLTextureDescriptor *ddc = textureDescriptor(MTLPixelFormatDepth32Float, side, side, MTLTextureUsageShaderRead);
+    ddc.textureType = MTLTextureTypeCube;
+    id<MTLTexture> depthCube = texture(ddc);
+    for (NSUInteger face = 0; face < 6; face++) {
+        std::vector<float> ddata(side * side);
+        for (NSUInteger i = 0; i < side * side; i++) ddata[i] = float(face * 16 + i + 1) / 200.0f;
+        fill(depthCube, ddata.data(), 4, 0, face);
+    }
+
+    MTLTextureDescriptor *ddca = textureDescriptor(MTLPixelFormatDepth32Float, side, side, MTLTextureUsageShaderRead);
+    ddca.textureType = MTLTextureTypeCubeArray;
+    ddca.arrayLength = 2;
+    id<MTLTexture> depthCubeArr = texture(ddca);
+    for (NSUInteger slice = 0; slice < 12; slice++) {
+        std::vector<float> ddata(side * side);
+        for (NSUInteger i = 0; i < side * side; i++) ddata[i] = float(slice * 16 + i + 1) / 300.0f;
+        fill(depthCubeArr, ddata.data(), 4, 0, slice);
+    }
+
+    id<MTLComputePipelineState> shapesState = kernel(library(@R"metal(
+kernel void run(texture1d<float> t1d [[texture(0)]], texture1d_array<float> t1da [[texture(1)]],
+                texturecube<float> tc [[texture(2)]], texturecube_array<float> tca [[texture(3)]],
+                depth2d_array<float> d2da [[texture(4)]], depthcube<float> dc [[texture(5)]],
+                depthcube_array<float> dca [[texture(6)]], device float *out [[buffer(0)]]) {
+    auto b0 = t1d.block_read<2, 1>(3);
+    auto b1 = t1da.block_read<2, 1>(2, 1);
+    auto b2 = tc.block_read<2, 1>(int2(1, 2), 3);
+    auto b3 = tca.block_read<1, 2>(int2(2, 1), 4, 1);
+    auto b4 = d2da.block_read<2, 1>(int2(1, 2), 1);
+    auto b5 = dc.block_read<1, 2>(int2(2, 1), 5);
+    auto b6 = dca.block_read<2, 1>(int2(0, 3), 2, 1);
+    out[0] = b0.value<0, 0>().x;  out[1] = b0.value<1, 0>().x;
+    out[2] = b1.value<0, 0>().x;  out[3] = b1.value<1, 0>().x;
+    out[4] = b2.value<0, 0>().x;  out[5] = b2.value<1, 0>().x;
+    out[6] = b3.value<0, 0>().x;  out[7] = b3.value<0, 1>().x;
+    out[8] = b4.value<0, 0>();    out[9] = b4.value<1, 0>();
+    out[10] = b5.value<0, 0>();   out[11] = b5.value<0, 1>();
+    out[12] = b6.value<0, 0>();   out[13] = b6.value<1, 0>();
+}
+)metal", options));
+    id<MTLBuffer> shapesOut = buffer(14 * sizeof(float));
+    dispatch(shapesState, MTLSizeMake(1, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setTexture:tex1d atIndex:0];
+        [encoder setTexture:tex1da atIndex:1];
+        [encoder setTexture:texCube atIndex:2];
+        [encoder setTexture:texCubeArr atIndex:3];
+        [encoder setTexture:depth2dArr atIndex:4];
+        [encoder setTexture:depthCube atIndex:5];
+        [encoder setTexture:depthCubeArr atIndex:6];
+        [encoder setBuffer:shapesOut offset:0 atIndex:0];
+    });
+    const float shapesWant[14] = {
+        13, 14,
+        202, 203,
+        300 + 3 * 20 + 2 * side + 1, 300 + 3 * 20 + 2 * side + 2,
+        500 + (6 + 4) * 20 + 1 * side + 2, 500 + (6 + 4) * 20 + 2 * side + 2,
+        float(32 + 2 * side + 1 + 1) / 100.0f, float(32 + 2 * side + 2 + 1) / 100.0f,
+        float(5 * 16 + 1 * side + 2 + 1) / 200.0f, float(5 * 16 + 2 * side + 2 + 1) / 200.0f,
+        float((6 + 2) * 16 + 3 * side + 0 + 1) / 300.0f, float((6 + 2) * 16 + 3 * side + 1 + 1) / 300.0f,
+    };
+    for (int i = 0; i < 14; i++)
+        expect(fabsf(contents<float>(shapesOut)[i] - shapesWant[i]) < 1e-6f,
+               @"shape result %d is %g, not %g", i, contents<float>(shapesOut)[i], shapesWant[i]);
 }
